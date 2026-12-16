@@ -37,7 +37,10 @@ if os.environ.get("COOKIES"):
     Path(COOKIES).write_text(os.environ["COOKIES"])
 
 
-async def run(cmd: list[str]) -> int:
+AUTH_RE = re.compile(r"login|log in|logged.in|cookies|rate.?limit|429|401|403|checkpoint|authenticat|sign in", re.I)
+
+
+async def run(cmd: list[str], errs: list | None = None) -> int:
     proc = await asyncio.create_subprocess_exec(
         *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
@@ -46,7 +49,10 @@ async def run(cmd: list[str]) -> int:
         proc.kill()
         return -1
     if proc.returncode:
-        log.warning("%s failed: %s", cmd[0], err.decode(errors="ignore")[-500:])
+        text = err.decode(errors="ignore")[-500:]
+        log.warning("%s failed: %s", cmd[0], text)
+        if errs is not None:
+            errs.append(text)
     return proc.returncode
 
 
@@ -55,10 +61,10 @@ def media_files(folder: Path) -> list[Path]:
     return sorted(files, key=lambda p: p.name)
 
 
-async def download(url: str, folder: Path) -> list[Path]:
+async def download(url: str, folder: Path, errs: list | None = None) -> list[Path]:
     cookie = ["--cookies", COOKIES] if COOKIES else []
     # 1) gallery-dl: best for photo carousels / albums / GIFs
-    await run(["gallery-dl", *cookie, "-D", str(folder / "g"), url])
+    await run(["gallery-dl", *cookie, "-D", str(folder / "g"), url], errs)
     files = media_files(folder)
     if files:
         return files
@@ -66,13 +72,13 @@ async def download(url: str, folder: Path) -> list[Path]:
     await run(["yt-dlp", *cookie, "--no-playlist", "--no-warnings",
                "-f", "bv*[ext=mp4][filesize<45M]+ba[ext=m4a]/b[ext=mp4][filesize<48M]/bv*+ba/b",
                "--merge-output-format", "mp4",
-               "-o", str(folder / "y" / "%(id)s_%(autonumber)s.%(ext)s"), url])
+               "-o", str(folder / "y" / "%(id)s_%(autonumber)s.%(ext)s"), url], errs)
     files = media_files(folder)
     if files:
         return files
     # 3) yt-dlp again allowing playlists (multi-video posts)
     await run(["yt-dlp", *cookie, "--yes-playlist", "--no-warnings", "-f", "b",
-               "-o", str(folder / "p" / "%(playlist_index)s.%(ext)s"), url])
+               "-o", str(folder / "p" / "%(playlist_index)s.%(ext)s"), url], errs)
     return media_files(folder)
 
 
@@ -115,9 +121,17 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_chat_action(msg.chat_id, ChatAction.UPLOAD_DOCUMENT)
         folder = Path(tempfile.mkdtemp())
         try:
-            files = await download(url, folder)
+            errs: list = []
+            files = await download(url, folder, errs)
             if not files:
-                await status.edit_text("❌ نتونستم از این لینک چیزی بگیرم. شاید پست خصوصی یا حذف شده باشه.")
+                host = re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
+                if any(AUTH_RE.search(e) for e in errs):
+                    # Marker the admin checks in Render logs to know cookies need refreshing
+                    log.error("ALERT_LOGIN_REQUIRED host=%s cookies=%s", host, bool(COOKIES))
+                    await status.edit_text("⚠️ این سایت فعلاً اجازهٔ دانلود نمی‌ده. مشکل ثبت شد و به‌زودی درست می‌شه؛ کمی بعد دوباره امتحان کن.")
+                else:
+                    log.warning("ALERT_NO_MEDIA host=%s", host)
+                    await status.edit_text("❌ نتونستم از این لینک چیزی بگیرم. شاید پست خصوصی یا حذف شده باشه.")
                 continue
             sent = 0
             for p in files:
