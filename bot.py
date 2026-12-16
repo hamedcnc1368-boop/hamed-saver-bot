@@ -131,7 +131,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def main():
-    app = (Application.builder().token(TOKEN).concurrent_updates(True)
+    app = (Application.builder().token(TOKEN).concurrent_updates(3)
            .read_timeout(60).write_timeout(300).build())
     app.add_handler(CommandHandler(["start", "help"], start))
     app.add_handler(MessageHandler(filters.TEXT | filters.CAPTION, handle))
